@@ -2,24 +2,20 @@
 import { Fragment, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { WATCHLIST } from "@/lib/types";
-
-type Entry = {
-  id: string;
-  instrument: string;
-  direction: string;
-  entry: number | null;
-  stop: number | null;
-  target: number | null;
-  risk_usd: number | null;
-  result_r: number | null;
-  setup_tag: string | null;
-  followed_plan: boolean;
-  chart_h4: string | null;
-  chart_15m: string | null;
-  chart_result: string | null;
-  outcome: string | null;
-  traded_at: string;
-};
+import {
+  Entry,
+  KILLZONES,
+  MISTAKES,
+  OUTCOMES,
+  localDate,
+  mistakesOf,
+  mondayOf,
+  outcomeOf,
+  signedR,
+  summarize,
+  weekLabel,
+  weekStats,
+} from "@/lib/journal";
 
 const emptyForm = {
   instrument: WATCHLIST[0],
@@ -31,67 +27,13 @@ const emptyForm = {
   result_r: "",
   followed_plan: true,
   traded_on: "",
+  session: "",
+  mistakes: [] as string[],
   chart_h4: "",
   chart_15m: "",
   chart_result: "",
   outcome: "",
 };
-
-const OUTCOMES = [
-  { key: "win", label: "Win", active: "border-green-400 bg-green-400/15 text-green-400", text: "text-green-400", color: "#4ade80" },
-  { key: "loss", label: "Loss", active: "border-red-400 bg-red-400/15 text-red-400", text: "text-red-400", color: "#f87171" },
-  { key: "breakeven", label: "Breakeven", active: "border-yellow-400 bg-yellow-400/15 text-yellow-400", text: "text-yellow-400", color: "#facc15" },
-];
-
-// Uses the chosen outcome; falls back to the R result for older trades.
-function outcomeOf(e: Entry) {
-  if (e.outcome) return OUTCOMES.find((o) => o.key === e.outcome) ?? null;
-  if (e.result_r == null) return null;
-  return OUTCOMES[e.result_r > 0 ? 0 : e.result_r < 0 ? 1 : 2];
-}
-
-function localDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-CA");
-}
-
-// Monday of the week the trade was taken (same logic as Weekly bias).
-function mondayOf(iso: string): string {
-  const d = new Date(iso);
-  d.setHours(12, 0, 0, 0);
-  const day = d.getDay();
-  d.setDate(d.getDate() - day + (day === 0 ? -6 : 1));
-  return d.toLocaleDateString("en-CA");
-}
-
-function weekStats(list: Entry[]) {
-  const marked = list.filter((e) => outcomeOf(e));
-  const n = marked.length;
-  const count = (k: string) => marked.filter((e) => outcomeOf(e)?.key === k).length;
-  const pct = (c: number) => (n > 0 ? Math.round((c / n) * 100) : 0);
-  const wins = count("win");
-  const losses = count("loss");
-  const be = count("breakeven");
-  return {
-    trades: list.length,
-    wins,
-    losses,
-    be,
-    winPct: pct(wins),
-    lossPct: pct(losses),
-    bePct: pct(be),
-    netR: list.reduce((s, e) => s + (e.result_r ?? 0), 0),
-    planPct: list.length ? Math.round((list.filter((e) => e.followed_plan).length / list.length) * 100) : 0,
-    offPlanLosses: list.filter((e) => !e.followed_plan && outcomeOf(e)?.key === "loss").length,
-  };
-}
-
-function weekLabel(monday: string): string {
-  const a = new Date(`${monday}T12:00:00`);
-  const b = new Date(a);
-  b.setDate(b.getDate() + 4);
-  const f = (d: Date) => d.toLocaleDateString([], { month: "short", day: "numeric" });
-  return `${f(a)} – ${f(b)}`;
-}
 
 export default function Journal() {
   const supabase = createClient();
@@ -129,6 +71,8 @@ export default function Journal() {
       result_r: e.result_r?.toString() ?? "",
       followed_plan: e.followed_plan,
       traded_on: localDate(e.traded_at),
+      session: e.session ?? "",
+      mistakes: mistakesOf(e),
       chart_h4: e.chart_h4 ?? "",
       chart_15m: e.chart_15m ?? "",
       chart_result: e.chart_result ?? "",
@@ -174,6 +118,8 @@ export default function Journal() {
       traded_at: form.traded_on
         ? new Date(`${form.traded_on}T12:00:00`).toISOString()
         : new Date().toISOString(),
+      session: form.session || null,
+      mistake_tag: form.mistakes.length ? form.mistakes.join(", ") : null,
       chart_h4: form.chart_h4 || null,
       chart_15m: form.chart_15m || null,
       chart_result: form.chart_result || null,
@@ -211,15 +157,10 @@ export default function Journal() {
     }, new Map<string, Entry[]>())
   ).sort((a, b) => (a[0] < b[0] ? 1 : -1));
 
-  const winCount = entries.filter((e) => outcomeOf(e)?.key === "win").length;
+  const sum = summarize(entries);
   const total = entries.length;
-  const winRate = total > 0 ? ((winCount / total) * 100).toFixed(1) : "—";
-  const avgR =
-    total > 0
-      ? (
-          entries.reduce((s, e) => s + (e.result_r ?? 0), 0) / total
-        ).toFixed(2)
-      : "—";
+  const winRate = sum.marked > 0 ? (sum.winRate * 100).toFixed(1) : "—";
+  const avgR = sum.marked > 0 ? sum.expectancy.toFixed(2) : "—";
 
   return (
     <div className="space-y-8">
@@ -326,6 +267,16 @@ export default function Journal() {
               </button>
             ))}
           </div>
+          <select
+            value={form.session}
+            onChange={(e) => setForm({ ...form, session: e.target.value })}
+            className="rounded border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm"
+          >
+            <option value="">Killzone (optional)</option>
+            {KILLZONES.map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
           <label className="flex items-center gap-2 text-sm text-neutral-400">
             <input
               type="checkbox"
@@ -334,6 +285,34 @@ export default function Journal() {
             />
             Followed plan
           </label>
+        </div>
+
+        <div className="rounded border border-neutral-800 p-3">
+          <p className="mb-2 text-xs text-neutral-500">
+            Mistakes on this trade (optional) — the Team uses these to find your repeating leaks
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {MISTAKES.map((m) => {
+              const on = form.mistakes.includes(m);
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      mistakes: on ? form.mistakes.filter((x) => x !== m) : [...form.mistakes, m],
+                    })
+                  }
+                  className={`rounded-full border px-3 py-1 text-xs ${
+                    on ? "border-red-400 bg-red-400/15 text-red-400" : "border-neutral-700 text-neutral-400"
+                  }`}
+                >
+                  {m}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="rounded border border-neutral-800 p-3">
@@ -437,7 +416,7 @@ export default function Journal() {
                       }`}
                     >
                       <td className="py-2 pl-3 text-xs text-neutral-400" style={{ borderLeft: `4px solid ${outcomeOf(e)?.color ?? "#404040"}` }}>{weekLabel(monday)}</td>
-                      <td>{e.instrument}<span className="ml-2 text-xs text-neutral-500">{new Date(e.traded_at).toLocaleDateString([], { weekday: "short", day: "numeric" })}</span></td>
+                      <td>{e.instrument}<span className="ml-2 text-xs text-neutral-500">{new Date(e.traded_at).toLocaleDateString([], { weekday: "short", day: "numeric" })}{e.session ? ` · ${e.session}` : ""}</span></td>
                       <td>{e.direction}</td>
                       <td>{e.risk_usd != null ? `$${e.risk_usd}` : "—"}</td>
                       <td>
@@ -448,9 +427,12 @@ export default function Journal() {
                         ) : (
                           "—"
                         )}
+                        {mistakesOf(e).length > 0 && (
+                          <div className="mt-1 text-[10px] text-red-400">{mistakesOf(e).join(" · ")}</div>
+                        )}
                       </td>
                       <td className={outcomeOf(e)?.text ?? "text-neutral-300"}>
-                        {e.result_r ?? "—"}
+                        {e.result_r != null ? (signedR(e) > 0 ? "+" : "") + signedR(e).toFixed(2) : "—"}
                       </td>
                       <td>{e.followed_plan ? "Yes" : "No"}</td>
                       <td>
