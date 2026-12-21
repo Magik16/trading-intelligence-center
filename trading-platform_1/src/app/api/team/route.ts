@@ -27,7 +27,7 @@ CAREFUL: <event windows or things that would invalidate the bias, with a tag>
 Repeat that block for GBP/USD, DXY, GOLD, USOIL, NASDAQ, S&P 500, US30, BTC in that order, each starting with its own === NAME === line.
 
 MY TRADING REVIEW
-<Only from the section "THE TRADER'S OWN TRADES" in the pack. Maximum 5 short lines, each starting with "-". Cover: win/loss/breakeven % for the last closed week and the trend vs earlier weeks; the pattern behind the losses (instrument, direction, or trades that broke the plan); one concrete thing to do better next week. Never invent trades. If fewer than 3 trades are logged, say the sample is too small to judge.>
+<Only from the section "THE TRADER'S OWN TRADES" in the pack. Maximum 5 short lines, each starting with "-". Cover: win/loss/breakeven % for the last closed week and the trend vs earlier weeks; the pattern behind the losses (instrument, direction, killzone, the mistakes the trader tagged, or trades that broke the plan); one concrete thing to do better next week. Never invent trades. If fewer than 3 trades are logged, say the sample is too small to judge.>
 
 NOT VERIFIED
 - <at most 3 short lines>`;
