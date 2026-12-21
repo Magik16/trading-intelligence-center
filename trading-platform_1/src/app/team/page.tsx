@@ -54,7 +54,7 @@ async function buildDataPack(supabase: Db, weekOf: string): Promise<string> {
     supabase.from("trading_plans").select("name,style,markets,sessions,rules"),
     supabase
       .from("journal_entries")
-      .select("instrument,direction,risk_usd,result_r,followed_plan,outcome,traded_at")
+      .select("instrument,direction,risk_usd,result_r,followed_plan,outcome,traded_at,session,mistake_tag")
       .gte("traded_at", since.toISOString())
       .order("traded_at", { ascending: true }),
   ]);
@@ -117,11 +117,15 @@ async function buildDataPack(supabase: Db, weekOf: string): Promise<string> {
 
   // Trader's journal performance, grouped by the week each trade was taken
   lines.push("", "== THE TRADER'S OWN TRADES (journal, last 5 weeks; facts logged by the trader) ==");
-  type J = { instrument: string; direction: string; risk_usd: number | null; result_r: number | null; followed_plan: boolean; outcome: string | null; traded_at: string };
+  type J = { instrument: string; direction: string; risk_usd: number | null; result_r: number | null; followed_plan: boolean; outcome: string | null; traded_at: string; session: string | null; mistake_tag: string | null };
   const jr = ((journal.data ?? []) as J[]).map((t) => ({
     ...t,
     wk: mondayOf(new Date(t.traded_at)),
     res: t.outcome ?? (t.result_r == null ? null : t.result_r > 0 ? "win" : t.result_r < 0 ? "loss" : "breakeven"),
+  })).map((t) => ({
+    ...t,
+    // R is sometimes typed as a size even on a loss: sign it from the outcome.
+    sr: t.res === "breakeven" ? 0 : t.res === "loss" ? -Math.abs(t.result_r ?? 0) : t.res === "win" ? Math.abs(t.result_r ?? 0) : t.result_r ?? 0,
   }));
   if (jr.length === 0) lines.push("(no trades logged)");
   const wks = Array.from(new Set(jr.map((t) => t.wk))).sort();
@@ -130,13 +134,13 @@ async function buildDataPack(supabase: Db, weekOf: string): Promise<string> {
     const marked = ts.filter((t) => t.res);
     const c = (k: string) => marked.filter((t) => t.res === k).length;
     const pc = (n: number) => (marked.length ? Math.round((n / marked.length) * 100) : 0);
-    const net = ts.reduce((a, t) => a + (t.result_r ?? 0), 0);
+    const net = ts.reduce((a, t) => a + t.sr, 0);
     lines.push(
       `Week of ${wk}${wk === weekOf ? " (in progress)" : " (closed)"}: ${ts.length} trades | win ${pc(c("win"))}% | loss ${pc(c("loss"))}% | breakeven ${pc(c("breakeven"))}% | net ${net.toFixed(2)}R | plan followed ${ts.filter((t) => t.followed_plan).length}/${ts.length}`
     );
     for (const t of ts) {
       lines.push(
-        `- ${new Date(t.traded_at).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} ${t.instrument} ${t.direction} | ${t.res ?? "no result"} | ${t.result_r ?? "-"}R | risk $${t.risk_usd ?? "-"} | ${t.followed_plan ? "followed plan" : "BROKE plan"}`
+        `- ${new Date(t.traded_at).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} ${t.instrument} ${t.direction} | ${t.res ?? "no result"} | ${t.result_r != null ? t.sr.toFixed(2) : "-"}R | risk $${t.risk_usd ?? "-"} | ${t.followed_plan ? "followed plan" : "BROKE plan"}${t.session ? ` | killzone ${t.session}` : ""}${t.mistake_tag ? ` | mistakes: ${t.mistake_tag}` : ""}`
       );
     }
   }
