@@ -19,12 +19,14 @@ const LIMITS_KEY = "risk-limits-v1";
 const SIZE_KEY = "account-size-v1";
 const UNIT_KEY = "perf-unit-v1";
 
-type Unit = "R" | "$";
+type Unit = "R" | "$" | "%";
 
 function money(n: number, unit: Unit, sign = true) {
   const s = sign && n > 0 ? "+" : n < 0 ? "-" : "";
   const a = Math.abs(n);
-  return unit === "R" ? `${s}${a.toFixed(2)}R` : `${s}$${a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (unit === "R") return `${s}${a.toFixed(2)}R`;
+  if (unit === "%") return `${s}${a.toFixed(2)}%`;
+  return `${s}$${a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export default function Performance() {
@@ -32,7 +34,7 @@ export default function Performance() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [unit, setUnit] = useState<Unit>("R");
+  const [pick, setPick] = useState<"%" | "$">("%");
   const [size, setSize] = useState("");
   const [tab, setTab] = useState<"daily" | "closed" | "charts">("daily");
   const [month, setMonth] = useState(() => {
@@ -55,7 +57,7 @@ export default function Performance() {
       const raw = localStorage.getItem(LIMITS_KEY);
       if (raw) setLimits({ daily: 2, weekly: 4, streak: 3, ...JSON.parse(raw) });
       setSize(localStorage.getItem(SIZE_KEY) ?? "");
-      if (localStorage.getItem(UNIT_KEY) === "$") setUnit("$");
+      if (localStorage.getItem(UNIT_KEY) === "$") setPick("$");
     } catch {
       /* ignore */
     }
@@ -73,15 +75,20 @@ export default function Performance() {
     setLimits(next);
     save(LIMITS_KEY, JSON.stringify(next));
   }
-  function pickUnit(u: Unit) {
-    setUnit(u);
+  function pickUnit(u: "%" | "$") {
+    setPick(u);
     save(UNIT_KEY, u);
   }
 
-  const val = (e: Entry) => (unit === "R" ? signedR(e) : signedR(e) * (e.risk_usd ?? 0));
+  const sizeNum = parseFloat(size.replace(/,/g, "")) || 0;
+  // % needs the account size; until it is entered the page shows R.
+  const unit: Unit = pick === "%" && !sizeNum ? "R" : pick;
+  const ruleUnit: Unit = sizeNum ? "%" : "R";
+  const usd = (e: Entry) => signedR(e) * (e.risk_usd ?? 0);
+  const val = (e: Entry) => (unit === "R" ? signedR(e) : unit === "$" ? usd(e) : (usd(e) / sizeNum) * 100);
+  const rv = (e: Entry) => (ruleUnit === "%" ? (usd(e) / sizeNum) * 100 : signedR(e));
   const sum = useMemo(() => summarize(entries), [entries]);
   const score = useMemo(() => traderScore(sum), [sum]);
-  const sizeNum = parseFloat(size.replace(/,/g, "")) || 0;
 
   // equity curve
   const curve = useMemo(() => {
@@ -96,9 +103,15 @@ export default function Performance() {
     const max = Math.max(0, ...vals);
     const min = Math.min(0, ...vals);
     const off = max === min ? 0.5 : max / (max - min);
-    return { pts, current: vals[vals.length - 1] ?? 0, peak: max, off };
+    let pk = 0;
+    let dd = 0;
+    for (const v of vals) {
+      pk = Math.max(pk, v);
+      dd = Math.max(dd, pk - v);
+    }
+    return { pts, current: vals[vals.length - 1] ?? 0, peak: max, off, dd };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, unit]);
+  }, [entries, unit, sizeNum]);
 
   const netNow = entries.reduce((s, e) => s + val(e), 0);
 
@@ -134,7 +147,7 @@ export default function Performance() {
       ),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, unit]);
+  }, [entries, unit, sizeNum]);
 
   const mistakeStats = useMemo(() => {
     const m = new Map<string, { count: number; net: number }>();
@@ -148,7 +161,7 @@ export default function Performance() {
       .map(([k, v]) => ({ key: k, ...v }))
       .sort((a, b) => a.net - b.net);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, unit]);
+  }, [entries, unit, sizeNum]);
 
   // Rules, always measured in R
   const rules = useMemo(() => {
@@ -156,9 +169,9 @@ export default function Performance() {
     const byWeek = new Map<string, number>();
     for (const e of entries) {
       const d = localDate(e.traded_at);
-      byDay.set(d, (byDay.get(d) ?? 0) + signedR(e));
+      byDay.set(d, (byDay.get(d) ?? 0) + rv(e));
       const w = mondayOf(e.traded_at);
-      byWeek.set(w, (byWeek.get(w) ?? 0) + signedR(e));
+      byWeek.set(w, (byWeek.get(w) ?? 0) + rv(e));
     }
     const worstDay = Math.min(0, ...Array.from(byDay.values()));
     const worstWeek = Math.min(0, ...Array.from(byWeek.values()));
@@ -182,19 +195,20 @@ export default function Performance() {
     const todayNet = byDay.get(today) ?? 0;
     const weekNet = byWeek.get(wk) ?? 0;
     const clean = entries.length ? entries.filter((e) => mistakesOf(e).length === 0).length / entries.length : 0;
+    const sfx = ruleUnit === "%" ? "%" : "R";
     const alerts: string[] = [];
-    if (limits.daily > 0 && todayNet <= -limits.daily) alerts.push(`Daily loss limit hit (${money(todayNet, "R")} today, limit -${limits.daily}R). Stop trading for today.`);
-    if (limits.weekly > 0 && weekNet <= -limits.weekly) alerts.push(`Weekly loss limit hit (${money(weekNet, "R")} this week, limit -${limits.weekly}R). Step back and review.`);
+    if (limits.daily > 0 && todayNet <= -limits.daily) alerts.push(`Daily loss limit hit (${money(todayNet, ruleUnit)} today, limit -${limits.daily}${sfx}). Stop trading for today.`);
+    if (limits.weekly > 0 && weekNet <= -limits.weekly) alerts.push(`Weekly loss limit hit (${money(weekNet, ruleUnit)} this week, limit -${limits.weekly}${sfx}). Step back and review.`);
     if (limits.streak > 0 && current >= limits.streak) alerts.push(`${current} losses in a row. Pause and re-read your plan before the next trade.`);
     const rows = [
-      { label: `Max daily loss: -${limits.daily}R`, off: !limits.daily, result: money(worstDay, "R", false) + " worst day", ok: !limits.daily || worstDay > -limits.daily },
-      { label: `Max weekly loss: -${limits.weekly}R`, off: !limits.weekly, result: money(worstWeek, "R", false) + " worst week", ok: !limits.weekly || worstWeek > -limits.weekly },
+      { label: `Max daily loss: -${limits.daily}${sfx}`, off: !limits.daily, result: money(worstDay, ruleUnit, false) + " worst day", ok: !limits.daily || worstDay > -limits.daily },
+      { label: `Max weekly loss: -${limits.weekly}${sfx}`, off: !limits.weekly, result: money(worstWeek, ruleUnit, false) + " worst week", ok: !limits.weekly || worstWeek > -limits.weekly },
       { label: `Max losses in a row: ${limits.streak}`, off: !limits.streak, result: `${longest} longest streak`, ok: !limits.streak || longest < limits.streak },
       { label: "Followed the plan on 80%+ of trades", off: false, result: `${Math.round(sum.plan * 100)}%`, ok: sum.plan >= 0.8 },
       { label: "No tagged mistake on 70%+ of trades", off: false, result: `${Math.round(clean * 100)}%`, ok: clean >= 0.7 },
     ];
     return { rows, alerts, todayNet, weekNet, current };
-  }, [entries, limits, sum.plan]);
+  }, [entries, limits, sum.plan, sizeNum, ruleUnit]);
 
   // calendar
   const cal = useMemo(() => {
@@ -216,7 +230,7 @@ export default function Performance() {
     byDay.forEach((v) => (monthNet += v.net));
     return { cells, byDay, monthNet, days: byDay.size, label: first.toLocaleDateString([], { month: "long", year: "numeric" }) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, month, unit]);
+  }, [entries, month, unit, sizeNum]);
 
   function shiftMonth(delta: number) {
     const [y, m] = month.split("-").map(Number);
@@ -232,7 +246,7 @@ export default function Performance() {
   const nowMonth = todayKey.slice(0, 7);
   const firstDate = entries[0] ? localDate(entries[0].traded_at) : "—";
   const instruments = new Set(entries.map((e) => e.instrument)).size;
-  const usdUnknown = unit === "$" && entries.some((e) => e.risk_usd == null);
+  const usdUnknown = unit !== "R" && entries.some((e) => e.risk_usd == null);
 
   if (loading) return <p className="text-neutral-500">Loading…</p>;
 
@@ -244,20 +258,34 @@ export default function Performance() {
           <p className="text-sm text-neutral-500">Built from your journal.</p>
         </div>
         <div className="flex overflow-hidden rounded-full border border-neutral-700 text-xs">
-          {(["R", "$"] as Unit[]).map((u) => (
+          {(["%", "$"] as const).map((u) => (
             <button
               key={u}
               onClick={() => pickUnit(u)}
-              className={`px-4 py-1.5 ${unit === u ? "bg-blue-500 text-white" : "text-neutral-400 hover:text-white"}`}
+              className={`px-4 py-1.5 ${pick === u ? "bg-blue-500 text-white" : "text-neutral-400 hover:text-white"}`}
             >
-              {u === "R" ? "In R" : "In $"}
+              {u === "%" ? "In %" : "In $"}
             </button>
           ))}
         </div>
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
+      {pick === "%" && !sizeNum && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 text-sm text-amber-200">
+          Enter your account size to see everything in %. Until then it shows R.
+          <input
+            value={size}
+            placeholder="Account size, e.g. 50000"
+            onChange={(e) => {
+              setSize(e.target.value);
+              save(SIZE_KEY, e.target.value);
+            }}
+            className="w-48 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+          />
+        </div>
+      )}
       {usdUnknown && (
-        <p className="text-xs text-amber-300">Some trades have no Risk ($) logged, so they count as $0 here.</p>
+        <p className="text-xs text-amber-300">Some trades have no Risk ($) logged, so they count as 0 here.</p>
       )}
 
       {rules.alerts.length > 0 && (
@@ -300,7 +328,7 @@ export default function Performance() {
                     tickLine={false}
                     axisLine={false}
                     width={64}
-                    tickFormatter={(v: number) => (unit === "R" ? `${v}R` : `$${v.toLocaleString("en-US")}`)}
+                    tickFormatter={(v: number) => (unit === "R" ? `${v}R` : unit === "%" ? `${v}%` : `$${v.toLocaleString("en-US")}`)}
                   />
                   <Tooltip
                     contentStyle={{ background: "#0a0a0a", border: "1px solid #404040", borderRadius: 8, fontSize: 12 }}
@@ -316,7 +344,7 @@ export default function Performance() {
           <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
             <span className="rounded bg-yellow-400 px-2 py-0.5 font-medium text-black">Equity {money(curve.current, unit, false)}</span>
             <span className="rounded bg-blue-500 px-2 py-0.5 font-medium text-white">Peak {money(curve.peak, unit, false)}</span>
-            <span className="rounded bg-neutral-800 px-2 py-0.5 text-neutral-300">Max drawdown {sum.maxDD.toFixed(2)}R</span>
+            <span className="rounded bg-neutral-800 px-2 py-0.5 text-neutral-300">Max drawdown {money(curve.dd, unit, false)}</span>
           </div>
         </div>
 
@@ -410,8 +438,8 @@ export default function Performance() {
             </tbody>
           </table>
           <div className="grid gap-3 border-t border-neutral-800 p-4 sm:grid-cols-3">
-            <Limit label="Daily loss limit (R)" value={limits.daily} onChange={(v) => setLimit("daily", v)} now={`Today ${money(rules.todayNet, "R")}`} />
-            <Limit label="Weekly loss limit (R)" value={limits.weekly} onChange={(v) => setLimit("weekly", v)} now={`This week ${money(rules.weekNet, "R")}`} />
+            <Limit label={`Daily loss limit (${ruleUnit})`} value={limits.daily} onChange={(v) => setLimit("daily", v)} now={`Today ${money(rules.todayNet, ruleUnit)}`} />
+            <Limit label={`Weekly loss limit (${ruleUnit})`} value={limits.weekly} onChange={(v) => setLimit("weekly", v)} now={`This week ${money(rules.weekNet, ruleUnit)}`} />
             <Limit label="Losses in a row" value={limits.streak} onChange={(v) => setLimit("streak", v)} now={`Current streak ${rules.current}`} />
           </div>
         </div>
@@ -495,7 +523,7 @@ export default function Performance() {
               <table className="w-full text-left text-sm">
                 <thead className="text-[11px] text-neutral-500">
                   <tr>
-                    <th className="py-2">Date</th><th>Instrument</th><th>Dir</th><th>Killzone</th><th>Result</th><th>{unit === "R" ? "R" : "$"}</th><th>Plan?</th><th>Mistakes</th>
+                    <th className="py-2">Date</th><th>Instrument</th><th>Dir</th><th>Killzone</th><th>Result</th><th>{unit}</th><th>Plan?</th><th>Mistakes</th>
                   </tr>
                 </thead>
                 <tbody>
