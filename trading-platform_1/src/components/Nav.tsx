@@ -1,4 +1,3 @@
-
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -11,9 +10,7 @@ const links = [
   { href: "/calendar", label: "Calendar" },
   { href: "/macro", label: "Macro" },
   { href: "/weekly-bias", label: "Weekly bias" },
-  { href: "/strength", label: "Weekly strength" },
   { href: "/team", label: "Team" },
-  { href: "/plan", label: "Trading plan" },
   { href: "/journal", label: "Journal" },
   { href: "/performance", label: "Performance" },
   { href: "/risk", label: "Risk calculator" },
